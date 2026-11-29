@@ -1,6 +1,6 @@
 use crate::app::{Options, View};
 
-pub const USAGE: &str = "usage: cite-desktop [--demo] [--view <name>] [--node <name>] [--scroll end]\n\nviews: overview, nodes, sites, site-detail, site-new, topology, databases, traffic, request-detail, bots, explore, export, firewall, maintenance, settings";
+pub const USAGE: &str = "usage: cite-desktop [--demo] [--view <name>] [--node <name>] [--scroll end]\n\nviews: overview, nodes, sites, site-detail, site-new, topology, dns, databases, traffic, request-detail, dns-records, dns-sync, dns-providers, bots, explore, export, firewall, maintenance, settings";
 
 // Flags are parsed by hand: the surface is three options and no extra crate is justified.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -10,6 +10,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
         select: None,
         inspect: false,
         scroll_end: false,
+        dns_tab: None,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -19,8 +20,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> 
                 let name = args.next().ok_or("--view needs a view name")?;
                 // The detail card is part of the traffic view, so it is a flag rather than a View.
                 opts.inspect = name == "request-detail";
+                // The DNS tabs are part of one view, so a tab is a flag as well.
+                opts.dns_tab = crate::ui::dns::Tab::from_view_name(&name);
                 let lookup = if opts.inspect {
                     "traffic"
+                } else if opts.dns_tab.is_some() {
+                    "dns"
                 } else {
                     name.as_str()
                 };

@@ -2378,6 +2378,7 @@ pub fn demo_config() -> DesktopConfig {
             node(DEMO_OFFLINE_NODE, "https://ams.edge.example.com:7443"),
         ],
         analytics_presets: Vec::new(),
+        dns: crate::demo_dns::demo_dns_config(),
     }
 }
 

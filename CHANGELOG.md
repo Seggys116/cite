@@ -2,7 +2,7 @@
 
 This file starts at 0.5.0. Earlier releases are on the [GitHub releases page](https://github.com/seggys116/cite/releases).
 
-## 0.5.0 - 2026-11-20
+## 0.5.0 - 2026-11-29
 
 This release adds managed databases and S3 storage for sites on a node with the orchestrator, and seals every node secret at rest.
 
@@ -50,8 +50,21 @@ These need node mode with the orchestrator. See [Site data services](docs/data.m
 
 See [Dashboard](docs/dashboard.md) and [Desktop app](docs/desktop.md).
 
+### DNS
+
+These are in the desktop app only. The web dashboard has no DNS page. See [Desktop app](docs/desktop.md#dns).
+
+- A DNS page, between Topology and Databases, manages the zones and records of Cloudflare, Hetzner, DigitalOcean and Porkbun directly from the client. It has Zones, Records, Sync with sites and Providers tabs, and `--view dns`, `dns-records`, `dns-sync` and `dns-providers` open each one.
+- Connecting a provider verifies the credential with the provider before it is stored. Cloudflare has a one-click setup that opens the create-token page with Zone: Read and DNS: Edit for all zones already ticked.
+- Records can be added, edited and deleted, and several can be ticked for bulk delete, bulk proxy on or off (Cloudflare), bulk TTL and bulk comment. A, AAAA, CNAME, MX, TXT, NS, SRV and CAA are editable, and other types are listed read-only. Every change is checked against what the provider can store before anything is sent.
+- Sync with sites reads the sites of every configured node, compares each host with the zones of all connected providers, and proposes the Create, Update and Remove changes that point each host at the node that serves it, with conflicts and hosts without a zone or a node address shown but not ticked. Nothing changes until Apply, which first lists the counts and zones.
+- Each node gets a public address (IPv4, IPv6 or one CNAME target), and the proxy default and the default TTL are set on the Providers tab.
+- The demo mode has two demo providers with sample zones.
+
 ### Security
 
+- DNS provider credentials are stored in the operating system keychain under the service `dev.seggys116.cite.dns`, never in the config file, and are not synced between computers. The DNS page connects to `api.cloudflare.com`, `api.hetzner.cloud`, `api.digitalocean.com` and `api.porkbun.com` over HTTPS without following redirects. DNS sync only proposes removing records that carry its own `Cite:` comment.
+- `url` is updated to 2.5.9 for RUSTSEC-2026-0592, a stack overflow in `Url::origin()` on nested `blob:` URLs.
 - All node secrets are sealed at rest with ChaCha20-Poly1305, including the TLS private keys. New commands: `cite-connector secrets status`, `secrets export-key` and `secrets rotate-key`, and `cite-connector backup decrypt` for opening a backup file outside the node. See [Security model](docs/security-model.md#secrets-at-rest).
 - The Docker proxy validates the data containers, volumes and networks, and refuses them all when `CITE_DATA=false`.
 - The Postgres superuser never runs SQL inside a site database. Work in a tenant database runs as a per-database job login that can log in only while a job runs.

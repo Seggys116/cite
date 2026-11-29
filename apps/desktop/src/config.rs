@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -6,6 +7,9 @@ use cite_client::fsio::{read_limited, write_atomic};
 use serde::{Deserialize, Serialize};
 
 pub const KEYCHAIN_SERVICE: &str = "dev.seggys116.cite";
+pub const DNS_KEYCHAIN_SERVICE: &str = "dev.seggys116.cite.dns";
+const MAX_DNS_PROVIDERS: usize = 32;
+const MAX_LABEL_CHARS: usize = 40;
 pub const CONFIG_VERSION: u32 = 1;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_CA_FILE_BYTES: u64 = 32 * 1024;
@@ -52,6 +56,187 @@ pub struct SavedPreset {
     pub query: String,
 }
 
+// the credential is in the keychain under `id`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsProviderMeta {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+}
+
+// where a node's sites are reached from outside: set once, used to propose DNS records
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsNodeAddr {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cname: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsProxy {
+    #[default]
+    Follow,
+    Always,
+    Never,
+}
+
+fn default_dns_ttl() -> u32 {
+    cite_client::dns::TTL_AUTO
+}
+
+fn is_default_dns_ttl(ttl: &u32) -> bool {
+    *ttl == cite_client::dns::TTL_AUTO
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<DnsProviderMeta>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nodes: BTreeMap<String, DnsNodeAddr>,
+    #[serde(default)]
+    pub proxy: DnsProxy,
+    #[serde(
+        default = "default_dns_ttl",
+        skip_serializing_if = "is_default_dns_ttl"
+    )]
+    pub ttl: u32,
+}
+
+impl Default for DnsConfig {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            nodes: BTreeMap::new(),
+            proxy: DnsProxy::default(),
+            ttl: default_dns_ttl(),
+        }
+    }
+}
+
+impl DnsConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&DnsProviderMeta> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn add_provider(&mut self, meta: DnsProviderMeta) -> Result<(), ConfigError> {
+        check_provider(&meta)?;
+        if self.provider(&meta.id).is_some() {
+            return Err(ConfigError::Invalid("provider id is already in use".into()));
+        }
+        if self.providers.len() >= MAX_DNS_PROVIDERS {
+            return Err(ConfigError::Invalid(format!(
+                "at most {MAX_DNS_PROVIDERS} DNS providers"
+            )));
+        }
+        if self
+            .providers
+            .iter()
+            .any(|p| p.label.eq_ignore_ascii_case(&meta.label))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "a provider called {} already exists",
+                meta.label
+            )));
+        }
+        self.providers.push(meta);
+        Ok(())
+    }
+
+    pub fn remove_provider(&mut self, id: &str) -> Option<DnsProviderMeta> {
+        let at = self.providers.iter().position(|p| p.id == id)?;
+        Some(self.providers.remove(at))
+    }
+
+    // an empty address clears the node's entry
+    pub fn set_node_addr(&mut self, node: &str, addr: DnsNodeAddr) -> Result<(), ConfigError> {
+        let plan = addr.to_plan();
+        plan.validate().map_err(ConfigError::Invalid)?;
+        if plan.is_empty() {
+            self.nodes.remove(node);
+        } else {
+            self.nodes.insert(node.to_string(), addr);
+        }
+        Ok(())
+    }
+
+    pub fn node_addresses(&self) -> BTreeMap<String, cite_client::dns::plan::NodeAddress> {
+        self.nodes
+            .iter()
+            .map(|(name, a)| (name.clone(), a.to_plan()))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (i, p) in self.providers.iter().enumerate() {
+            check_provider(p)?;
+            if self.providers[..i].iter().any(|q| q.id == p.id) {
+                return Err(ConfigError::Invalid("provider id is used twice".into()));
+            }
+        }
+        for (name, addr) in &self.nodes {
+            addr.to_plan()
+                .validate()
+                .map_err(|e| ConfigError::Invalid(format!("node {name}: {e}")))?;
+        }
+        if self.ttl != cite_client::dns::TTL_AUTO && !(30..=86_400).contains(&self.ttl) {
+            return Err(ConfigError::Invalid(
+                "dns ttl must be auto or 30 to 86400".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl DnsNodeAddr {
+    pub fn to_plan(&self) -> cite_client::dns::plan::NodeAddress {
+        cite_client::dns::plan::NodeAddress {
+            ipv4: self.ipv4.clone(),
+            ipv6: self.ipv6.clone(),
+            cname: self.cname.clone(),
+        }
+    }
+}
+
+// the id is also the keychain account, so it is kept to a plain safe alphabet
+fn check_provider(p: &DnsProviderMeta) -> Result<(), ConfigError> {
+    let id_ok = !p.id.is_empty()
+        && p.id.len() <= 40
+        && p.id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !id_ok {
+        return Err(ConfigError::Invalid("provider id is not valid".into()));
+    }
+    if cite_client::dns::ProviderKind::parse(&p.kind).is_none() {
+        return Err(ConfigError::Invalid(format!(
+            "unknown DNS provider {}",
+            p.kind
+        )));
+    }
+    let label = p.label.trim();
+    if label.is_empty()
+        || label.chars().count() > MAX_LABEL_CHARS
+        || label.chars().any(char::is_control)
+    {
+        return Err(ConfigError::Invalid(
+            "provider name is empty, too long or has control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DesktopConfig {
@@ -60,6 +245,8 @@ pub struct DesktopConfig {
     pub nodes: Vec<DesktopNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub analytics_presets: Vec<SavedPreset>,
+    #[serde(default, skip_serializing_if = "DnsConfig::is_empty")]
+    pub dns: DnsConfig,
 }
 
 impl Default for DesktopConfig {
@@ -68,6 +255,7 @@ impl Default for DesktopConfig {
             version: CONFIG_VERSION,
             nodes: Vec::new(),
             analytics_presets: Vec::new(),
+            dns: DnsConfig::default(),
         }
     }
 }
@@ -120,6 +308,7 @@ impl DesktopConfig {
                 )));
             }
         }
+        self.dns.validate()?;
         Ok(())
     }
 

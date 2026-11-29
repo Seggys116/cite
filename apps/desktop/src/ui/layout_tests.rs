@@ -44,6 +44,7 @@ fn open_site<'a>(
         select: None,
         inspect: false,
         scroll_end: false,
+        dns_tab: None,
     };
     let (console, cx) =
         cx.add_window_view(|w, cx| Console::new(opts, WindowState::default(), w, cx));
@@ -231,6 +232,7 @@ fn firewall_columns_stay_readable(cx: &mut TestAppContext) {
             select: None,
             inspect: false,
             scroll_end: false,
+            dns_tab: None,
         };
         let (_console, cx) =
             cx.add_window_view(|w, cx| Console::new(opts, WindowState::default(), w, cx));
@@ -360,6 +362,7 @@ fn databases_page_renders_the_demo_node_and_its_forms_span_their_boxes(cx: &mut 
             select: Some("edge-fra".into()),
             inspect: false,
             scroll_end: false,
+            dns_tab: None,
         };
         let (console, cx) =
             cx.add_window_view(|w, cx| Console::new(opts, WindowState::default(), w, cx));
@@ -626,6 +629,7 @@ fn transfer_cards_fit_the_data_tab_and_the_databases_page(cx: &mut TestAppContex
             select: Some("edge-fra".into()),
             inspect: false,
             scroll_end: false,
+            dns_tab: None,
         };
         let (console, cx) =
             cx.add_window_view(|w, cx| Console::new(opts, WindowState::default(), w, cx));
@@ -661,4 +665,184 @@ fn a_node_without_data_services_gets_no_data_tab(cx: &mut TestAppContext) {
     assert_ne!(console.read_with(cx, |c, _| c.site_tab()), SiteTab::Data);
     // Nothing linked is shown either: the Environment tab has no data rows.
     assert!(console.read_with(cx, |c, _| c.linked_env(true)).is_empty());
+}
+
+fn open_dns(
+    cx: &mut TestAppContext,
+    tab: Option<crate::ui::dns::Tab>,
+    width: f32,
+) -> (Entity<Console>, &mut VisualTestContext) {
+    cx.update(crate::ui::init);
+    let opts = Options {
+        demo: true,
+        view: Some(View::Dns),
+        select: None,
+        inspect: false,
+        scroll_end: false,
+        dns_tab: tab,
+    };
+    let (console, cx) =
+        cx.add_window_view(|w, cx| Console::new(opts, WindowState::default(), w, cx));
+    cx.simulate_resize(size(px(width), px(900.)));
+    cx.executor().allow_parking();
+    (console, cx)
+}
+
+#[gpui::test]
+fn dns_forms_span_their_boxes_at_every_width(cx: &mut TestAppContext) {
+    use crate::app::Load;
+    use crate::ui::dns::Tab;
+    for width in [1000.0, 1280.0, 1600.0] {
+        let (console, cx) = open_dns(cx, Some(Tab::Records), width);
+        settle(cx, &console, "dns records", |c| {
+            c.dns
+                .zone
+                .as_ref()
+                .and_then(|k| c.dns.records.get(k))
+                .is_some_and(|r| matches!(r, Load::Ready(_)))
+        });
+        console.update(cx, |c, cx| c.dns_new_record(cx));
+        cx.run_until_parked();
+        let (name, content, ttl, comment) = console.read_with(cx, |c, _| {
+            let d = &c.dns;
+            (
+                d.ed_name.clone(),
+                d.ed_content.clone(),
+                d.ed_ttl.clone(),
+                d.ed_comment.clone(),
+            )
+        });
+        assert_near(
+            text_width(cx, &name),
+            text_width(cx, &content),
+            "name and value cells",
+        );
+        assert!(
+            text_width(cx, &ttl) > 100.0 && text_width(cx, &comment) > 100.0,
+            "editor inputs collapsed"
+        );
+        console.update(cx, |c, cx| c.dns_select_tab(Tab::Providers, cx));
+        cx.run_until_parked();
+        let (label, key) = console.read_with(cx, |c, _| {
+            (c.dns.form.label.clone(), c.dns.form.key.clone())
+        });
+        assert_near(
+            text_width(cx, &label),
+            text_width(cx, &key),
+            "provider form cells",
+        );
+    }
+}
+
+#[gpui::test]
+fn dns_editor_save_and_site_sync_change_the_demo_zone(cx: &mut TestAppContext) {
+    use crate::app::Load;
+    use crate::ui::dns::Tab;
+    use cite_client::dns::plan::ItemKind;
+    let (console, cx) = open_dns(cx, Some(Tab::Records), 1280.0);
+    let records_ready = |c: &Console| {
+        c.dns
+            .zone
+            .as_ref()
+            .and_then(|k| c.dns.records.get(k))
+            .is_some_and(|r| matches!(r, Load::Ready(_)))
+    };
+    settle(cx, &console, "dns records", records_ready);
+    let before = console.read_with(cx, |c, _| {
+        c.dns
+            .zone
+            .as_ref()
+            .and_then(|k| c.dns.records.get(k))
+            .and_then(Load::ready)
+            .map_or(0, Vec::len)
+    });
+    console.update(cx, |c, cx| {
+        c.dns_new_record(cx);
+        c.dns.ed_name.update(cx, |i, cx| i.set_text("lab", cx));
+        c.dns
+            .ed_content
+            .update(cx, |i, cx| i.set_text("203.0.113.55", cx));
+        c.dns
+            .ed_comment
+            .update(cx, |i, cx| i.set_text("scratch host", cx));
+        c.dns_save_editor(cx);
+    });
+    settle(cx, &console, "saved record", |c| {
+        !c.dns.busy
+            && c.dns.editor.is_none()
+            && c.dns
+                .zone
+                .as_ref()
+                .and_then(|k| c.dns.records.get(k))
+                .and_then(Load::ready)
+                .is_some_and(|r| r.len() == before + 1)
+    });
+    console.read_with(cx, |c, _| {
+        let list = c
+            .dns
+            .records
+            .get(c.dns.zone.as_ref().unwrap())
+            .and_then(Load::ready)
+            .unwrap();
+        let made = list
+            .iter()
+            .find(|r| r.name == "lab.example.com")
+            .expect("new record listed");
+        assert_eq!(
+            (
+                made.rtype.as_str(),
+                made.content.as_str(),
+                made.comment.as_str()
+            ),
+            ("A", "203.0.113.55", "scratch host")
+        );
+        assert!(c.dns.error.is_none(), "{:?}", c.dns.error);
+    });
+
+    console.update(cx, |c, cx| c.dns_select_tab(Tab::Sync, cx));
+    settle(cx, &console, "sync scan", |c| {
+        matches!(c.dns.sync.load, Load::Ready(_))
+    });
+    let (creates, updates) = console.read_with(cx, |c, _| {
+        let Load::Ready(d) = &c.dns.sync.load else {
+            unreachable!()
+        };
+        (
+            d.plan.count(ItemKind::Create),
+            d.plan.count(ItemKind::Update),
+        )
+    });
+    assert!(
+        creates > 0 && updates > 0,
+        "demo sites need records: {creates} creates, {updates} updates"
+    );
+    console.update(cx, |c, cx| c.dns_sync_apply(cx));
+    cx.run_until_parked();
+    console.update(cx, |c, cx| {
+        let confirm = c.confirm.take().expect("apply asks first");
+        (confirm.action)(c, cx);
+    });
+    settle(cx, &console, "sync applied", |c| {
+        !c.dns.sync.applying
+            && c.dns.sync.report.as_ref().is_some_and(|r| r.applied > 0)
+            && matches!(c.dns.sync.load, Load::Ready(_))
+    });
+    console.read_with(cx, |c, _| {
+        let report = c.dns.sync.report.as_ref().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let Load::Ready(d) = &c.dns.sync.load else {
+            unreachable!()
+        };
+        assert_eq!(
+            d.plan.count(ItemKind::Create),
+            0,
+            "everything the sites need now exists"
+        );
+        assert_eq!(d.plan.count(ItemKind::Update), 0);
+        assert_eq!(
+            d.plan.count(ItemKind::Stale),
+            1,
+            "the unused managed record is offered, never removed unticked"
+        );
+    });
 }

@@ -13,6 +13,7 @@ use gpui::{
 use crate::api::{NodeHandle, spawn_io};
 use crate::config::{DesktopConfig, DesktopNode};
 use crate::demo::{demo_config, demo_nodes, demo_offline};
+use crate::dnsstore::{DnsCredentialStore, KeychainDnsStore, MemoryDnsStore};
 use crate::keychain::KeychainTokenStore;
 use crate::scope::{Origin, Scope, apply_if_current};
 use crate::targets::NodeInfo;
@@ -27,7 +28,7 @@ use crate::ui::widgets::{
     BtnKind, btn, btn_off, checkbox, float_shadow, id, pill, strong, text_dim,
 };
 use crate::ui::{
-    alertspanel, analytics, bots, certs, certtools, create, databases, detail, firewall,
+    alertspanel, analytics, bots, certs, certtools, create, databases, detail, dns, firewall,
     maintenance, nodes, ops, overview, settings, sites, storage, topology, traffic,
 };
 use crate::window_state::{Frame, WindowState, window_state_path};
@@ -148,6 +149,16 @@ mod toast_tests {
     }
 
     #[test]
+    fn the_dns_view_has_a_name_a_section_and_a_sidebar_entry() {
+        assert_eq!(View::parse("dns"), Some(View::Dns));
+        assert_eq!(View::Dns.section(), "DNS");
+        assert_eq!(View::target("DNS"), View::Dns);
+        let topology = NAV.iter().position(|l| *l == "Topology");
+        let dns = NAV.iter().position(|l| *l == "DNS");
+        assert_eq!(dns, topology.map(|i| i + 1));
+    }
+
+    #[test]
     fn the_databases_view_has_a_name_a_section_and_a_sidebar_entry() {
         assert_eq!(View::parse("databases"), Some(View::Databases));
         assert_eq!(View::Databases.section(), "Databases");
@@ -170,6 +181,7 @@ pub enum View {
     SiteDetail { node: String, id: String },
     SiteNew,
     Topology,
+    Dns,
     Databases,
     Traffic,
     Analytics,
@@ -193,6 +205,7 @@ impl View {
             },
             "site-new" => View::SiteNew,
             "topology" => View::Topology,
+            "dns" => View::Dns,
             "databases" => View::Databases,
             "traffic" => View::Traffic,
             "analytics" => View::Analytics,
@@ -212,6 +225,7 @@ impl View {
             View::Nodes => "Nodes",
             View::Sites | View::SiteDetail { .. } | View::SiteNew => "Sites",
             View::Topology => "Topology",
+            View::Dns => "DNS",
             View::Databases => "Databases",
             View::Traffic | View::Bots | View::Explore | View::Export => "Traffic",
             View::Analytics => "Analytics",
@@ -226,6 +240,7 @@ impl View {
             "Nodes" => View::Nodes,
             "Sites" => View::Sites,
             "Topology" => View::Topology,
+            "DNS" => View::Dns,
             "Databases" => View::Databases,
             "Traffic" => View::Traffic,
             "Analytics" => View::Analytics,
@@ -237,11 +252,12 @@ impl View {
     }
 }
 
-const NAV: [&str; 10] = [
+const NAV: [&str; 11] = [
     "Overview",
     "Nodes",
     "Sites",
     "Topology",
+    "DNS",
     "Databases",
     "Traffic",
     "Analytics",
@@ -309,6 +325,7 @@ pub struct Options {
     pub select: Option<String>,
     pub inspect: bool,
     pub scroll_end: bool,
+    pub dns_tab: Option<dns::Tab>,
 }
 
 pub struct Console {
@@ -318,6 +335,7 @@ pub struct Console {
     pub config: DesktopConfig,
     pub config_path: PathBuf,
     pub tokens: Arc<dyn TokenStore>,
+    pub dns_creds: Arc<dyn DnsCredentialStore>,
     pub handles: Vec<NodeHandle>,
     pub connect_errors: BTreeMap<String, String>,
     pub view: View,
@@ -348,6 +366,7 @@ pub struct Console {
     pub ops: ops::OpsState,
     // What the Data tab of the site on screen shows, and the connector jobs being followed.
     pub site_data: detail::data::SiteDataState,
+    pub dns: dns::State,
     pub dbs: databases::State,
     // Database moves between nodes: the saved list, the ones this app is driving, and the form.
     pub xfer: databases::transfers::XferState,
@@ -371,24 +390,35 @@ impl Console {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (config, config_path, tokens): (DesktopConfig, PathBuf, Arc<dyn TokenStore>) =
-            if opts.demo {
-                (
-                    demo_config(),
-                    PathBuf::new(),
-                    Arc::new(MemoryTokenStore::new()),
-                )
-            } else {
-                let path = crate::config::config_path();
-                let cfg = DesktopConfig::load(&path).unwrap_or_default();
-                (cfg, path, Arc::new(KeychainTokenStore::system()))
-            };
+        let (config, config_path, tokens, dns_creds): (
+            DesktopConfig,
+            PathBuf,
+            Arc<dyn TokenStore>,
+            Arc<dyn DnsCredentialStore>,
+        ) = if opts.demo {
+            (
+                demo_config(),
+                PathBuf::new(),
+                Arc::new(MemoryTokenStore::new()),
+                Arc::new(MemoryDnsStore::default()),
+            )
+        } else {
+            let path = crate::config::config_path();
+            let cfg = DesktopConfig::load(&path).unwrap_or_default();
+            (
+                cfg,
+                path,
+                Arc::new(KeychainTokenStore::system()),
+                Arc::new(KeychainDnsStore::system()),
+            )
+        };
         let mut console = Console {
             demo: opts.demo,
             preview_scroll: opts.scroll_end.then(gpui::ScrollHandle::new),
             config,
             config_path,
             tokens,
+            dns_creds,
             handles: Vec::new(),
             connect_errors: BTreeMap::new(),
             view: opts.view.unwrap_or(View::Overview),
@@ -415,6 +445,7 @@ impl Console {
             detail: detail::State::new(cx),
             ops: ops::OpsState::new(cx),
             site_data: detail::data::SiteDataState::new(cx),
+            dns: dns::State::new(cx),
             dbs: databases::State::new(cx),
             xfer: databases::transfers::XferState::new(opts.demo),
             create: create::State::new(cx),
@@ -432,6 +463,9 @@ impl Console {
             maintenance: maintenance::State::new(cx),
             settings: settings::State::new(cx),
         };
+        if let Some(tab) = opts.dns_tab {
+            console.dns.tab = tab;
+        }
         console.connect();
         console.analytics.node = console.selected.clone();
         if let View::SiteDetail { node, .. } = &mut console.view
@@ -735,6 +769,7 @@ impl Console {
         // A key typed on the certificate panel must not outlive the visit to Settings.
         self.close_panel(cx);
         self.certtools_close(cx);
+        self.dns_leave(cx);
         // Arriving on a site page starts without the error of an earlier visit.
         self.detail.error = None;
         self.detail.site_id.clear();
@@ -780,6 +815,7 @@ impl Console {
             View::SiteDetail { node, id } => self.load_detail(node, id, cx),
             View::SiteNew => self.reset_create(cx),
             View::Topology => self.load_topology(cx),
+            View::Dns => self.load_dns(cx),
             View::Databases => self.load_databases(cx),
             View::Traffic => self.load_traffic(cx),
             View::Analytics => self.load_analytics(false, cx),
@@ -1338,6 +1374,7 @@ impl Render for Console {
             View::SiteDetail { .. } => self.render_detail(cx),
             View::SiteNew => self.render_create(cx),
             View::Topology => self.render_topology(cx),
+            View::Dns => self.render_dns(cx),
             View::Databases => self.render_databases(cx),
             View::Traffic => self.render_traffic(cx),
             View::Analytics => self.render_analytics(cx),

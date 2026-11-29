@@ -184,7 +184,7 @@ Open `http://127.0.0.1:8088` and enter the one-time setup token from the log to 
 
 The console source is in `crates/cite-dashboard/web`. [Dashboard](docs/dashboard.md) describes each view and the API the console uses.
 
-The desktop app in `apps/desktop` is a native client for the same connector API, with the same views plus Analytics. It is dark only for now. It talks to the connectors directly, so it needs no dashboard container, and it keeps each node's API token in the operating system keychain. Builds for macOS, Linux and Windows are unsigned. See [Desktop app](docs/desktop.md).
+The desktop app in `apps/desktop` is a native client for the same connector API, with the same views plus Analytics and DNS. It is dark only for now. It talks to the connectors directly, so it needs no dashboard container, and it keeps each node's API token in the operating system keychain. It also manages DNS records at Cloudflare, Hetzner, DigitalOcean and Porkbun directly from the client, with the provider credentials in the keychain. Builds for macOS, Linux and Windows are unsigned. See [Desktop app](docs/desktop.md).
 
 ## Adding a site
 

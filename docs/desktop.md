@@ -4,7 +4,7 @@ This page covers `apps/desktop`, the native console for Cite nodes: how to get i
 
 ## What it is
 
-The desktop app is a client for the connector API. Its views are Overview, Nodes, Sites (with a site page and a create form), Topology, Databases, Traffic, Analytics, Firewall, Maintenance and Settings. The web console has no Analytics view, and the app has no Redirects table. The app talks to each connector directly over HTTPS. It does not need the dashboard container, and the dashboard does not need it.
+The desktop app is a client for the connector API. Its views are Overview, Nodes, Sites (with a site page and a create form), Topology, DNS, Databases, Traffic, Analytics, Firewall, Maintenance and Settings. The web console has no Analytics or DNS view, and the app has no Redirects table. The app talks to each connector directly over HTTPS. It does not need the dashboard container, and the dashboard does not need it. The DNS view also talks directly to the DNS providers you connect, and never through a node.
 
 The app uses a neutral ink palette with one accent colour and pill-shaped buttons, and its text is sentence case. It is dark only for now and does not follow the OS light or dark setting.
 
@@ -41,7 +41,7 @@ cite-desktop [--demo] [--view <name>] [--node <name>]
 | Flag | Effect |
 |---|---|
 | `--demo` | Runs against built-in sample data instead of real nodes, for trying the app. |
-| `--view <name>` | Opens on a view: `overview`, `nodes`, `sites`, `site-detail`, `site-new`, `topology`, `databases`, `traffic`, `request-detail`, `analytics`, `bots`, `explore`, `export`, `firewall`, `maintenance` or `settings`. The default is `overview`. |
+| `--view <name>` | Opens on a view: `overview`, `nodes`, `sites`, `site-detail`, `site-new`, `topology`, `dns`, `dns-records`, `dns-sync`, `dns-providers`, `databases`, `traffic`, `request-detail`, `analytics`, `bots`, `explore`, `export`, `firewall`, `maintenance` or `settings`. The four `dns` names open the Zones, Records, Sync with sites and Providers tabs of the DNS view. The default is `overview`. |
 | `--node <name>` | Selects a node on start. |
 | `-h`, `--help` | Prints the usage and exits. |
 
@@ -53,6 +53,7 @@ The node switcher picks one node or All nodes. It sets which nodes a page reads.
 |---|---|---|
 | Sites, Firewall | Every node in the switcher scope | Firewall uses the node picker. |
 | Maintenance, Topology | Every node | Maintenance uses per-node switches, confirmed bulk actions and the node picker for Delete page. |
+| DNS | Does not follow the switcher. Zones and records come from the connected DNS providers, and Sync with sites reads the sites of every configured node | The DNS providers, never a node. |
 | Site page | The node it was opened on | That node. Saving the form asks which nodes when several hold the site. |
 | Settings (tabs that need a node), Traffic Explore and Export, Analytics export | One node, chosen on a node bar | That node. |
 
@@ -208,6 +209,78 @@ Each matcher takes several values: values of one matcher are alternatives (any o
 - Matchers wrap onto as many lines as they need. One wider than its column ends in an ellipsis and shows in full on hover.
 - The "N rules" pill on a preset lists, on hover, every rule the preset adds with its action and patterns.
 
+## DNS
+
+DNS sits in the sidebar between Topology and Databases. It manages the records of your domains at Cloudflare, Hetzner, DigitalOcean and Porkbun from the client, and can propose the records that point each site host at the node that serves it. The page has four tabs: Zones, Records, Sync with sites and Providers. The web dashboard has no DNS page.
+
+### Providers and setup
+
+Open Providers, pick a provider, press the button that opens its token page, create the credential there and paste it into the form. Connect verifies the credential with the provider first, and only a credential the provider accepts is stored. The Name field is how the account is listed, and two providers cannot have the same name.
+
+- Cloudflare has a one-click setup. "Create token in Cloudflare" opens the Cloudflare create-token page with Zone: Read and DNS: Edit for all zones already ticked. Continue to the summary, create the token and paste it.
+- Hetzner uses the Hetzner Cloud DNS API. Create a project API token with Read and Write in the Hetzner Console. Tokens from the retired DNS Console do not work.
+- DigitalOcean takes a personal access token with a custom scope: domain read, create, update and delete.
+- Porkbun takes an API key and a secret key, entered in two fields. API access must also be switched on for each domain at Porkbun, and Connect warns about domains where it is off.
+
+The buttons for Hetzner, DigitalOcean and Porkbun open the provider's token page without any pre-filled scopes. Check verifies a connected provider's credential again, and Remove deletes the provider from the app after confirmation. Removing a provider deletes its keychain entry and changes nothing at the provider: its zones and records stay as they are.
+
+The Providers tab also holds the inputs sync needs:
+
+- **Where your nodes are.** Each node gets a public address: an IPv4 and/or an IPv6 address, or one CNAME target, not both. The form is pre-filled from the node's connector URL only when that URL holds a public IP address, and nothing is saved until Save is pressed. Saving an empty address clears the node's entry.
+- **Defaults for new records.** The proxy default is Follow the site, Always proxy or Never proxy, and takes effect when you pick it. The default TTL is `auto` or 30 to 86400 seconds and is saved with its Save button. Both apply only to records the sync creates or updates.
+
+### Zones
+
+Zones lists every zone of every connected provider with its provider, status, plan, nameservers and, once loaded, its record count. Opening a zone goes to its records. A provider that cannot be read shows its reason and does not hide the zones of the others.
+
+### Records
+
+Pick a zone, then filter by text (name, value, comment, tag or type) and by type. You can add, edit and delete single records. Tick several records to delete them, turn the proxy on or off (Cloudflare), set one TTL or set one comment for all of them. Bulk delete, and clearing comments, ask for confirmation first. A record a bulk change cannot touch, such as a read-only type or a record that cannot be proxied, is skipped and counted in the result.
+
+Records of type A, AAAA, CNAME, MX, TXT, NS, SRV and CAA can be created and changed. Other types in a zone are listed read-only and are never changed. MX and SRV have a separate Priority field, and an SRV value is written as `weight port target`. A TTL is `auto` or a number of seconds within the provider's range. A proxied record has an automatic TTL, and only A, AAAA and CNAME records can be proxied.
+
+Every change is checked against what the provider can store before anything is sent, and one that fails the check is refused with the reason. After a change the zone is read again. Cloudflare applies changes in atomic batches of up to 200, so a batch either applies completely or not at all. The other providers apply changes one by one, so a partial failure is reported per record. Hetzner changes are asynchronous at the provider, and the app waits for each one to finish. A record that the provider owns, the provider's own apex NS records on Hetzner and DigitalOcean, is not listed.
+
+| | Cloudflare | Hetzner | DigitalOcean | Porkbun |
+|---|---|---|---|---|
+| Credential | API token | Project API token | Personal access token | API key and secret key |
+| Proxy | Yes, on A, AAAA and CNAME | No | No | No |
+| Comments | Yes, 100 characters on Free zones and 500 on paid plans | Yes | No | Yes (Porkbun calls them notes) |
+| Tags | Paid plans only, `name:value` | No | No | No |
+| TTL | `auto`, or 60 to 86400 seconds | At least 60 seconds | At least 30 seconds | At least 600 seconds, and the account can set a higher minimum |
+| `auto` TTL | Provider automatic TTL | Stored as the provider's default | Stored as the provider's default | Stored as the provider's default |
+| Writes | Atomic batches of up to 200 | One by one, waiting for each to finish | One by one | One by one |
+
+### Sync with sites
+
+Sync reads the sites of every configured node, not only the node picked in the switcher. It compares each site hostname with the zones of all connected providers, where the longest matching zone name wins, and proposes the records that point each host at the node that serves it. A host served by several nodes gets one record per node. A node that cannot be read is named in a notice and its hosts are left out. A node without a public address on the Providers tab produces a No address item, and sync points you there when no node has one.
+
+Each proposed item is one of:
+
+| Item | Meaning | Ticked by default |
+|---|---|---|
+| Create | The zone has no record that points the host at the node. | Yes |
+| Update | A matching record differs in content, TTL, proxy or comment. | Yes |
+| Remove | A record the sync created earlier that no site needs any more, such as one for a host that no site serves. | No |
+| Conflict | The change cannot be made as asked, for example a CNAME where an A record is needed, or a CNAME at a zone apex outside Cloudflare. | No |
+| No zone | No connected zone covers the host. | No |
+| No address | A node that serves the host has no usable public address. | No |
+| Up to date | The records already match. | No |
+
+Only items that carry a change can be ticked, and nothing changes until Apply. Apply first shows how many records will be created, updated and removed and which zones are touched, and a ticked change that fails the provider's checks stops it before anything is sent. Changes are sent per zone, and a failure in one zone does not stop the others. When it finishes, the page scans again and keeps the result of the apply visible, including every failure and any warning the provider returned.
+
+The proxy default decides whether a proposed record is proxied. Follow the site proxies a record when the site only accepts Cloudflare traffic. It applies only on Cloudflare and only to A, AAAA and CNAME records, and a proxied record gets an automatic TTL. Where a provider has no automatic TTL, an `auto` default becomes 300 seconds, raised to the provider's minimum when that is higher.
+
+Sync never removes a record it did not create. Records it creates carry the comment `Cite: <site> on <node>` on providers that keep comments, and only A, AAAA and CNAME records with that marker are ever proposed for removal. An update keeps a comment you wrote yourself. A provider without comments, such as DigitalOcean, never gets removals proposed. Clearing the comment of a record by hand, or in a bulk change, removes the marker, and sync then leaves that record alone.
+
+### Network
+
+Unlike the other pages, the DNS page does not go through a node. It talks to the providers over HTTPS at `api.cloudflare.com`, `api.hetzner.cloud`, `api.digitalocean.com` and `api.porkbun.com`, and trusts the bundled public roots. Redirects are not followed, replies are capped at 16 MiB, and a rate-limited request (429) is retried once when the wait is at most 10 seconds. A credential is sent only to its own provider. The provider enforces what a change may do, as the node does for the other pages.
+
+### Demo mode
+
+With `--demo` the page has two demo providers, Cloudflare and Hetzner, with sample zones. Edits last while the app runs, and adding a provider is disabled.
+
 ## Adding a node
 
 Open Nodes and fill in a name, the connector URL and, when the node uses the CA from `init`, the CA certificate. The CA field takes either the PEM text or the path of a PEM file, for example the `cite-ca.pem` that `scripts/setup.sh` copies into its install directory. Compare the fingerprint printed by `init` before trusting it.
@@ -223,15 +296,21 @@ The URL must be a bare origin such as `https://edge.example.com:7443`, with no p
 | Node list (name, URL, CA) | `~/Library/Application Support/Cite/desktop.json` on macOS. Elsewhere `$XDG_CONFIG_HOME/cite/desktop.json`, or `~/.config/cite/desktop.json` when that variable is unset or not absolute. Mode 0600. |
 | Database transfers | `transfers.json` in the same directory. Mode 0600. Names, counts and phases only. |
 | API tokens | The operating system keychain, under the service `dev.seggys116.cite`, with the node name as the account. |
+| DNS provider credentials | The operating system keychain, under the service `dev.seggys116.cite.dns`, with the provider's generated id as the account. |
+| DNS settings | The `dns` block of `desktop.json`: for each provider its id, kind and name, plus each node's public address, the proxy default and the default TTL. |
 
-The config file never contains a token, and the app refuses a config file with unknown fields. When a node is added the token goes to the keychain first, and the keychain entry is removed again if the config cannot be saved.
+The config file never contains a token or a DNS credential, and the app refuses a config file with unknown fields. When a node is added the token goes to the keychain first, and the keychain entry is removed again if the config cannot be saved. Connecting a DNS provider works the same way: the credential is written to the keychain first, and removed again if the config cannot be saved.
 
 Removing a node in the app removes it from the config and the keychain. It does not revoke the API token on the node. The connector only lets a login session revoke tokens (`DELETE /api/v1/tokens/{id}`), not an API token, so revoke it from a signed-in session such as the web dashboard's Settings page.
+
+Removing a DNS provider removes it from the config and deletes its keychain entry. It changes nothing at the provider, and the credential stays valid there until you revoke it on the provider's site.
+
+DNS credentials are local to the computer. The app does not sync the keychain between machines (iCloud keychain sync needs a signed app, and the builds are unsigned), so add the provider again on each computer.
 
 ## Behaviour worth knowing
 
 The Traffic view refreshes every 3 seconds. The window opens at 1320 by 840 points. Cmd-Q quits.
 
-The app enforces nothing the connector does not. Allowlists, TLS, token checks and validation all happen on the node, as described in the [security model](security-model.md). A desktop machine that holds tokens for several nodes is as sensitive as the dashboard server: anyone who can read its keychain can act on those nodes.
+The app enforces nothing the connector does not. Allowlists, TLS, token checks and validation all happen on the node, as described in the [security model](security-model.md). The exception is DNS: those changes go to the providers directly, and the providers enforce them. A desktop machine that holds tokens for several nodes and credentials for DNS providers is as sensitive as the dashboard server: anyone who can read its keychain can act on those nodes and change those zones.
 
 See [Connector API](node-api.md) for the routes the app calls.

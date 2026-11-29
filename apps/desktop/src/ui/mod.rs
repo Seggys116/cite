@@ -10,6 +10,7 @@ pub mod databases;
 pub mod datahandle;
 pub mod dataview;
 pub mod detail;
+pub mod dns;
 pub mod firewall;
 pub mod input;
 #[cfg(test)]

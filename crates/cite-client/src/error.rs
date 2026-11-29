@@ -38,6 +38,9 @@ pub enum ClientError {
     Decode(String),
     #[error("invalid node settings: {0}")]
     Config(String),
+    /// A DNS provider refused or failed a request; the text already names the provider.
+    #[error("{0}")]
+    Provider(String),
 }
 
 impl ClientError {
