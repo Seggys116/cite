@@ -397,7 +397,7 @@ s.on('data',d=>{console.log(String(d).split(' ')[1]);s.destroy();process.exit(0)
 expect "the egress proxy refuses loopback" 403 "$(probe 127.0.0.1)"
 expect "the egress proxy refuses cloud metadata" 403 "$(probe 169.254.169.254)"
 expect "the egress proxy refuses a private range" 403 "$(probe 10.0.0.1)"
-expect "the egress proxy refuses the Docker host" 403 "$(probe host.docker.internal)"
+expect "the egress proxy refuses the Docker host" 403 "$(mock_endpoint; probe "$MOCK_HOST")"
 expect "executor is not on cite_edge" 0 "$(nets_of "$EXECUTOR" | grep -cx cite_edge || true)"
 expect "manager is only on its egress network" "$EGRESS" "$(nets_of "$MANAGER")"
 BODY=$(docker network inspect "$NET")
