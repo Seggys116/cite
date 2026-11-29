@@ -714,8 +714,7 @@ pass "the refusal says GitHub refused the token"
 api GET "/api/v1/sites/$LIVE_SITE/github-token"
 jq_ok "the rejected token was rolled back" '.source == "site"'
 expect "the rejected token was not stored" 0 "$(conf_file secrets.json | grep -c "$BAD_TOKEN" || true)"
-conf_file secrets.json | grep -q "$MOCK_TOKEN" || fail "the previous token is no longer stored after the rolled back set"
-pass "the previous token is still stored"
+expect "the previous token is not in secrets.json in plaintext" 0 "$(conf_file secrets.json | grep -c "$MOCK_TOKEN" || true)"
 api DELETE "/api/v1/sites/$LIVE_SITE/github-token"
 code_is "clear the per-site token" 200
 api GET "/api/v1/sites/$LIVE_SITE/github-token"
