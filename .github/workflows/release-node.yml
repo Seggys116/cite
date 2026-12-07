@@ -95,6 +95,7 @@ jobs:
           - { key: dashboard, name: cite-dashboard, suffix: "" }
           - { key: dockerproxy, name: cite-dockerproxy, suffix: "" }
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 15
     permissions:
       packages: write
