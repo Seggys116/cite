@@ -181,6 +181,7 @@ jobs:
           - { key: postgres-pg17, name: cite-postgres, suffix: "-pg17" }
           - { key: postgres-pg18, name: cite-postgres, suffix: "-pg18" }
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 15
     permissions:
       packages: write
